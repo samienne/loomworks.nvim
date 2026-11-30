@@ -29,6 +29,14 @@ How to write an entry (the same format as loomworks' CHANGELOG):
 
 ## Unreleased
 
+## 0.2.4 - 2026-11-30
+
+### Added
+- The plugin pins `lw` 0.2.4: a project's device log options can be set in
+  its module section (`device_log` beside `device`), `lw run` no longer
+  prints the daemon's not-routed line before a refusal, and the standalone
+  `lw` keeps a tool's error output (#452).
+
 ## 0.2.3 - 2026-11-25
 
 ### Added
