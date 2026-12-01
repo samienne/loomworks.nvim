@@ -156,6 +156,9 @@ them free of line-ending conversion.
 Neovim (`scripts/run_specs.lua`). The daemon specs run against a real `lw`:
 `scripts/test_lw.lua` provisions the release the plugin pins into `.lw-test/`
 with the plugin's own download code, and the Makefile points `LOOMWORKS_LW`
-at it. `make test-file FILE=...`
+at it. `make test` first runs `scripts/sweep_test_lw.lua`: on Windows it kills
+an `lw` under a `.lw-test/` of this repository or one of its worktrees that a
+killed test run left suspended (libuv starts children suspended), whose parent
+is gone and whose threads are all suspended. `make test-file FILE=...`
 runs one spec. Fixtures (`tests/fixtures/`) include status-page golden files,
 a stub device module and SDK, and a fake relay process.

@@ -22,7 +22,10 @@ lw:
 
 TEST_TIMEOUT := 600000
 TEST_JOBS := 0
+## First, scripts/sweep_test_lw.lua kills test lw processes a killed earlier
+## run left suspended (Windows only); it never fails the run.
 test:
+	-@nvim -l scripts/sweep_test_lw.lua
 	$(LW_ENV) && nvim -l scripts/run_specs.lua --timeout $(TEST_TIMEOUT) --jobs $(TEST_JOBS) --init $(INIT_FILE) $(TESTS_DIR)
 
 ## Run a single test file: make test-file FILE=tests/config_spec.lua
