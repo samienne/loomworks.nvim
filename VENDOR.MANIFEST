@@ -2,11 +2,11 @@
 # Written by scripts/vendor.sh; verify with scripts/vendor.sh --check.
 # Do not edit: change the file in loomworks, tag, and re-vendor.
 source samienne/loomworks
-tag v0.2.4
-commit 95890c7c97b1efce04c627eeb905493a57e7c7aa
+tag v0.2.5
+commit 2975d63a11d8e6df5940443d5992fa84abbf6ef8
 155795436c21332c27bf274af0c4d7c86c2a5338d93cc5eb762a25ab67b481c0  lua/loomworks/description.lua
 c06d0858eaac58bb66650a7b3d1f6914b0c300cac707608f150f1f47c3a75635  lua/loomworks/device_log_records.lua
-006c3841f1aebebdb7c185a6c112c6e82973cb921d07a53e525984cb5fd28add  lua/loomworks/lsp_config.lua
+19e2f33496648ab9acd1a6e193612da6f3630429563276ebfb1924366e10588c  lua/loomworks/lsp_config.lua
 e2d848334433899bcbf277a52fa0fad95c9a898abfc021973486570a853de252  lua/loomworks/proto/bytes.lua
 e987583c08fa821eb58932f9279256256bb9cc9a62616b82f69930a6c6bcb8eb  lua/loomworks/proto/conformance.lua
 b24e162f3f583a4bc928411d075be964bcd27ae6708830781a4eaeb00be90a19  lua/loomworks/proto/documents.lua
@@ -16,7 +16,7 @@ d04f445baefcf586715c13c9304ee3cc57de4e0be9096db7421cf6dc57f58436  lua/loomworks/
 be2f0b4e1bb2bfd21db308b451d8c79c997a00381018376680365e285ed82d4f  lua/loomworks/root_finder.lua
 79ba34b749bc83a6de83e9b138c4bf4eb5010c52ce3122ca00a100f4cf3a5aca  lua/loomworks/sha256.lua
 e262158d1597fa62501dca7f5767b212598c4166d36a8cdf4cad41380e48e1bd  lua/loomworks/test_state.lua
-342440e7bfa2a0533850b9073fe5072d1cb971cfb29f6772cf9c3a915ed14c73  spec/protocol/API.md
+7f68ae3b596659d3b8412d703028d40c3a643d4c4a6ffcc69526686c1f458682  spec/protocol/API.md
 0f22b0b5d82e22b6f52203925b0984cbfd5007124666349c2b9693914e593dc3  spec/protocol/PROTOCOL.md
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  spec/protocol/frozen/.gitkeep
 0caecbf89f8e0cd70ee6c840b7a32aa92ac09ef15990495b67ccbec9556e146c  spec/protocol/interfaces/loomworks/Build.1.json
@@ -25,7 +25,7 @@ d5d8c19c03e36ec0605bcac8d6630ba9fc0ba28eaccb8e79e30059f06253bcff  spec/protocol/
 725e606204bdf396c93cb929730d12549cbe06c24a8f43f00efb6f9a8980182c  spec/protocol/interfaces/loomworks/DebugConfig.1.json
 ba06098afb3b7f034d280eeb4f0dcbe8d81490a94fae9918a8d66e4783dc0254  spec/protocol/interfaces/loomworks/Devices.1.json
 2baff6efe1478b864a9ea8165bba974523d961f99d4c32664fab65cbe899b7e4  spec/protocol/interfaces/loomworks/Launch.1.json
-01424e8f9d83d5fdad3aac089d71350c5c920b16dc05796369a05182c3f08f58  spec/protocol/interfaces/loomworks/LspConfig.1.json
+9cabd8a5ef3fefb5478f2f1391e8bfb4db0b447a6075cad4023233892c3656d8  spec/protocol/interfaces/loomworks/LspConfig.1.json
 f6657c09c27da0e69ffc10d1b027c254f7e7a813cb5e3444f8d947557d2b5dec  spec/protocol/interfaces/loomworks/Maintenance.1.json
 000e178aafee2af28bff8ecc4f4948c86eb331f7253738711b7cc2fcf045a033  spec/protocol/interfaces/loomworks/Profiles.1.json
 afd5e4b9c309ecb6544fe5da4d42cb4187d534c3546f3580b9991e1c0c763c34  spec/protocol/interfaces/loomworks/Projects.1.json

@@ -1,6 +1,6 @@
 --- loomworks/lsp_config.lua — the LSP configuration state (`LspConfig/1`):
 --- per project its module's `lsp_configs` entries with
---- `db_state`, `db_dir` and `db_rev`, the working copy's per-server
+--- `db_state`, `db_dir`, `db_rev`, `db_fresh` and `db_error`, the working copy's per-server
 --- options, and whether the active profile's owned databases are ready.
 ---
 --- Host-neutral (pure Lua, no `vim.*`): the editor's LSP layer reads it
@@ -20,6 +20,8 @@ local M = {}
 --- @field db_state "ready"|"unconfigured" the module's, else derived
 --- @field db_dir? string the directory whose owned database the entry reads: the module's when it sets one, else the project's active build dir (absent when none)
 --- @field db_rev integer raised each time the owned database of `db_dir` is (re)written
+--- @field db_fresh? boolean the owned database the entry reads is current with `db_dir`'s last configure (the module's `lsp_database_fresh`); absent when the entry reads none, the module cannot tell, or `db_state` is not "ready"
+--- @field db_error? string the last failed regeneration of `db_dir`'s owned database, while the most recent settled refresh failed; only with `db_fresh`
 
 --- @class loomworks.LspConfigProject
 --- @field project string the project key
@@ -47,6 +49,57 @@ function M.norm(p)
     p = p:gsub("\\", "/")
     if #p > 1 then p = p:gsub("/+$", "") end
     return IS_WIN and p:lower() or p
+end
+
+-- ---------------------------------------------------------------------------
+-- Database generation failures (db_error)
+-- ---------------------------------------------------------------------------
+
+--- Record how the last refresh of `db_dir`'s owned database settled:
+--- `err` (a non-empty string) when its regeneration failed, nil to clear.
+--- Returns whether the recorded error changed.
+--- @param ws loomworks.Workspace
+--- @param db_dir string
+--- @param err string|nil
+--- @return boolean changed
+function M.set_db_error(ws, db_dir, err)
+    if type(ws) ~= "table" or type(db_dir) ~= "string" or db_dir == "" then return false end
+    if type(err) ~= "string" or err == "" then err = nil end
+    local errs = ws._lsp_db_errors
+    if type(errs) ~= "table" then
+        if err == nil then return false end
+        errs = {}
+        ws._lsp_db_errors = errs
+    end
+    local k = M.norm(db_dir)
+    if errs[k] == err then return false end
+    errs[k] = err
+    return true
+end
+
+--- The recorded failure of `db_dir`'s owned database (nil: none).
+--- @param ws loomworks.Workspace|nil
+--- @param db_dir string|nil
+--- @return string|nil
+function M.db_error(ws, db_dir)
+    local errs = type(ws) == "table" and ws._lsp_db_errors or nil
+    if type(errs) ~= "table" or type(db_dir) ~= "string" or db_dir == "" then return nil end
+    return errs[M.norm(db_dir)]
+end
+
+--- The entry's `db_fresh` from the module's `lsp_database_fresh` (nil when
+--- the module has no hook, it throws or answers nil, the entry is not
+--- "ready" or has no `db_dir`).
+--- @param mod table the module implementation
+--- @param root string|nil the workspace root
+--- @param e table the entry
+--- @return boolean|nil
+local function entry_fresh(mod, root, e)
+    if type(mod.lsp_database_fresh) ~= "function" or type(root) ~= "string" then return nil end
+    if e.db_state ~= "ready" or type(e.db_dir) ~= "string" or e.db_dir == "" then return nil end
+    local ok, fresh = pcall(mod.lsp_database_fresh, { build_dir = e.db_dir, workspace_root = root, entry = e })
+    if not ok or type(fresh) ~= "boolean" then return nil end
+    return fresh
 end
 
 -- ---------------------------------------------------------------------------
@@ -300,8 +353,9 @@ end
 --- `db_state` when the module omitted it (needs the project's workspace),
 --- `db_dir` when the module set none (the project's active build dir in
 --- `ws`; a module that redirects its database to another unit sets it),
---- and `db_rev` of `db_dir` (re-read every call: a written database changes
---- no memo determinant). Every other field, a module's own `build_dir`
+--- and `db_rev` of `db_dir`, `db_fresh` (the module's `lsp_database_fresh`)
+--- and `db_error` (re-read every call: a written, staled or failed database
+--- changes no memo determinant). Every other field, a module's own `build_dir`
 --- included, is left as the module set it. The entry tables are the memo's,
 --- identity-stable across hits.
 --- @param ws table|nil the workspace to read the active build dir and revisions from (default: the project's)
@@ -355,8 +409,14 @@ function M.entries(ws, project, env_key)
         end
     end
 
+    local root = (type(ws) == "table" and ws.root) or (project._workspace and project._workspace.root) or nil
     for _, e in ipairs(entries) do
-        if type(e) == "table" then e.db_rev = M.db_rev(ws, e.db_dir) end
+        if type(e) == "table" then
+            e.db_rev = M.db_rev(ws, e.db_dir)
+            local fresh = entry_fresh(mod, root, e)
+            e.db_fresh = fresh
+            e.db_error = fresh ~= nil and M.db_error(ws, e.db_dir) or nil
+        end
     end
     return entries
 end
