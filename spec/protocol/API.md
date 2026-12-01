@@ -1160,6 +1160,22 @@ What the workspace's language servers are configured with, on `/lsp`:
   `db_dir`, raised each time the server (re)writes that directory's owned
   database (the module's `refresh_lsp_database` reports `done(true)`), so a database
   that went from absent to present shows although no other field changed.
+  Two optional core fields report the owned database's health, on an entry
+  that reads one (the module's `lsp_database_fresh`, core spec §8.4, reports
+  for it) and only with `db_state = ready`: `db_fresh` (boolean) is `true`
+  when the database is current with `db_dir`'s last configure and `false`
+  when it is not yet regenerated from `db_dir`'s current configure output
+  — stale or absent, whether a regeneration is pending or running, failed
+  (then usually with a `db_error`), or the configure output does not yet
+  allow one (no `db_error`); `db_error` (string) is the message of the last failed
+  regeneration of `db_dir`'s database, present only while the most recent
+  refresh of it that settled failed. Both are absent on an entry that reads
+  no owned database, or whose module cannot tell — freshness is then
+  unknown. `db_state` keeps its two values and `ready` its meaning (the
+  active profile's refreshes settled, failed ones included), so a client
+  that predates the fields behaves as before; one that knows them can
+  withhold a server on `db_fresh = false` with a `db_error`, or until
+  `db_fresh` turns `true`, and say why.
   Withhold reasons are not in the state: deciding them from
   `db_state` and the entry is the client's integrations' job.
 - `set_option { server, key, value? }` → `{}` — sets the server's option in
@@ -1176,7 +1192,8 @@ What the workspace's language servers are configured with, on `/lsp`:
   server computes with its own environment differs from the one at its last
   `changed` (checked where the views' `update` is, §14: after each model
   segment and committed write), and when an owned database is written (a
-  raised `db_rev`). It has no `initial`: a client reads `get` after
+  raised `db_rev`); a refresh requested or settled without a write (which
+  may move `db_fresh` or `db_error`) re-runs the comparison. It has no `initial`: a client reads `get` after
   subscribing, and again, with its own environment, on each `changed` and on
   `Workspace/1` `changed` (a difference visible only under the client's
   environment is not signalled). The state is whole, so a missed `changed`

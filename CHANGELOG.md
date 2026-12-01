@@ -29,6 +29,14 @@ How to write an entry (the same format as loomworks' CHANGELOG):
 
 ## Unreleased
 
+## 0.2.5 - 2026-12-01
+
+### Added
+- The plugin pins `lw` 0.2.5: an unknown `lw` command suggests the closest
+  one, `lw self-update` points at what changed, and the LSP configuration
+  tells whether clangd's compile-commands database is current (`db_fresh`,
+  `db_error`) (#PRNUM).
+
 ### Fixed
 - A clangd started before the workspace's LSP state arrived (without its
   `--compile-commands-dir`) is now restarted with the database directory as

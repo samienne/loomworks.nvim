@@ -2,7 +2,7 @@
   "interface": "loomworks.LspConfig",
   "version": 1,
   "status": "draft",
-  "description": "Object /lsp (API.md §13; loomworks.nvim spec/plugin.md 19.16 LSP configuration, 9.2, 9.7, 9.8): what the workspace's language servers are configured with - each project's lsp_configs entries with db_state, db_dir and db_rev, the working copy's per-server options and whether the active profile's owned databases are ready. Starting and stopping servers and the withhold reasons stay the client's.",
+  "description": "Object /lsp (API.md §13; loomworks.nvim spec/plugin.md 19.16 LSP configuration, 9.2, 9.7, 9.8): what the workspace's language servers are configured with - each project's lsp_configs entries with db_state, db_dir, db_rev and, for an owned database, db_fresh and db_error, the working copy's per-server options and whether the active profile's owned databases are ready. Starting and stopping servers and the withhold reasons stay the client's.",
   "methods": {
     "get": {
       "description": "The whole state, computed with the caller's environment (an entry's server binary resolves in it). Never loads the workspace: in any state but loaded it answers that state with ready false, no projects and no options.",
@@ -64,7 +64,7 @@
   },
   "signals": {
     "changed": {
-      "description": "The state changed: sent when the state the daemon computes with its own environment differs from the one at its last changed (checked after each model segment and committed write, and when the active profile's databases settle), and whenever an owned database was written (a raised db_rev). Carries no state and has no initial: a client reads get after subscribing and again, with its own environment, on each changed and on Workspace/1 changed.",
+      "description": "The state changed: sent when the state the daemon computes with its own environment differs from the one at its last changed (checked after each model segment and committed write, and when the active profile's databases settle), and whenever an owned database was written (a raised db_rev); a refresh requested or settled without a write re-runs the comparison. Carries no state and has no initial: a client reads get after subscribing and again, with its own environment, on each changed and on Workspace/1 changed.",
       "args": {
         "type": "object"
       }
@@ -122,6 +122,14 @@
           "description": "Raised each time the daemon (re)writes db_dir's owned database; 0 when it has not this session.",
           "type": "integer",
           "minimum": 0
+        },
+        "db_fresh": {
+          "description": "Whether the owned database the entry reads is current with db_dir's last configure: true current, false not yet regenerated from db_dir's current configure output - stale or absent, whether a regeneration is pending or running, failed (then usually with db_error), or the configure output does not yet allow one (no db_error). Only with db_state ready, on an entry whose module reports freshness (spec 8.4 lsp_database_fresh); absent: unknown.",
+          "type": "boolean"
+        },
+        "db_error": {
+          "description": "The message of the last failed regeneration of db_dir's owned database, while the most recent refresh of it that settled failed. Only on an entry that carries db_fresh.",
+          "type": "string"
         }
       }
     },
