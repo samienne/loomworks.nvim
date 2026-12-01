@@ -595,6 +595,126 @@ describe("the editor's LspConfig/1 client (§19.16 LSP configuration)", function
             vim.api.nvim_buf_delete(buf, { force = true })
         end)
 
+        describe("a buffer of another workspace (§9.7, §13.3)", function()
+            local other, saved_input, saved_cwd, answer
+            before_each(function()
+                -- A second workspace on disk (its marker only), opened while
+                -- `ws` is loaded and ready: a cwd / session switch.
+                other = (vim.uv.fs_realpath(H.tmp()) or ""):gsub("\\", "/")
+                vim.fn.mkdir(other .. "/app", "p")
+                vim.fn.mkdir(other .. "/.lw", "p")
+                local f = io.open(other .. "/.lw/user.json", "w"); f:write("{}"); f:close()
+                -- Loaded before the cases chdir away (the runner's rtp may be
+                -- relative to the cwd).
+                require("loomworks.auto_load")
+                require("loomworks.root_finder")
+                saved_input, saved_cwd = vim.ui.input, vim.fn.getcwd()
+                answer = nil
+                vim.ui.input = function(_, cb) answer = cb end
+            end)
+            after_each(function()
+                vim.ui.input = saved_input
+                vim.fn.chdir(saved_cwd)
+                require("loomworks.auto_load")._prompting = {}
+            end)
+
+            local function loaded_ready()
+                local obs = fake_obs(function(m) if m == "get" then return dstate({ server = "fakesrv" }) end end)
+                daemon_index(obs)
+                obs:_fetch_lsp()
+                wait_phase("loaded")
+                assert.is_true(source.loaded_and_ready())
+                return obs
+            end
+
+            local function other_buf()
+                local buf = vim.api.nvim_create_buf(true, false)
+                vim.api.nvim_buf_set_name(buf, other .. "/app/main.cpp")
+                local started, fell = {}, { n = 0 }
+                lsp.managed_root_dir("fakesrv", buf, function(dir) started[#started + 1] = dir end,
+                    function() fell.n = fell.n + 1 end)
+                return buf, started, fell
+            end
+
+            it("is held while the switch prompt is open, never decided against the loaded one; a decline falls back", function()
+                loaded_ready()
+                lsp._gate_timeout_ms = 30
+                vim.fn.chdir(other)
+                require("loomworks.auto_load").check_cwd()
+                assert.is_function(answer, "the switch prompt opened")
+                local buf, started, fell = other_buf()
+                assert.equals(1, lsp._gate_queue_len())
+                assert.equals("held", lsp.buf_state(buf))
+                -- The safety timeout does not end a hold an open prompt keeps.
+                vim.wait(200)
+                assert.equals(1, lsp._gate_queue_len())
+                assert.equals(0, #started)
+                assert.equals(0, fell.n)
+                answer("n")
+                assert.is_true(vim.wait(2000, function() return fell.n == 1 end, 10))
+                assert.equals(0, lsp._gate_queue_len())
+                assert.equals("none", lsp.buf_state(buf))
+                assert.equals(0, #started)
+                vim.api.nvim_buf_delete(buf, { force = true })
+            end)
+
+            it("an accepted switch resolves it against the new workspace once that one is ready", function()
+                loaded_ready()
+                lsp._gate_timeout_ms = 30
+                vim.fn.chdir(other)
+                local lw = require("loomworks")
+                local real_setup, set_up, obs2 = lw.setup, nil, nil
+                -- The load attaches an observer of the new workspace, still
+                -- connecting (as `load` does).
+                lw.setup = function(o)
+                    set_up = o
+                    ws.root = other
+                    obs2 = fake_obs(function(m) if m == "get" then return dstate({ server = "fakesrv" }) end end)
+                    obs2.state = "connecting"
+                end
+                require("loomworks.auto_load").check_cwd()
+                local buf, started, fell = other_buf()
+                -- The user answers after the safety timeout.
+                vim.wait(200)
+                assert.equals(1, lsp._gate_queue_len())
+                answer("y")
+                lw.setup = real_setup
+                assert.same({ root = other }, set_up)
+                -- Past the safety timeout: still held for the new workspace.
+                vim.wait(200)
+                assert.equals("held", lsp.buf_state(buf))
+                assert.equals(0, #started)
+                assert.equals(0, fell.n)
+                -- The new workspace's daemon reports loaded and ready.
+                obs2.state = "connected"
+                daemon_index(obs2)
+                obs2:_fetch_lsp()
+                wait_phase("loaded")
+                assert.is_true(vim.wait(2000, function() return #started == 1 end, 10))
+                assert.equals(other .. "/app", started[1])
+                assert.equals("ok", lsp.buf_state(buf))
+                assert.equals(0, fell.n)
+                vim.api.nvim_buf_delete(buf, { force = true })
+            end)
+
+            it("with no prompt (a workspace auto-load never loads) is held, then the safety timeout falls back", function()
+                local obs = loaded_ready()
+                lsp._gate_timeout_ms = 100
+                local buf, started, fell = other_buf()
+                assert.equals(1, lsp._gate_queue_len())
+                assert.equals("held", lsp.buf_state(buf))
+                -- The loaded workspace's own changes do not release it.
+                obs:_fetch_lsp()
+                vim.wait(20)
+                assert.equals(1, lsp._gate_queue_len())
+                assert.is_true(vim.wait(2000, function() return fell.n == 1 end, 10))
+                assert.equals(0, lsp._gate_queue_len())
+                assert.equals("none", lsp.buf_state(buf))
+                assert.equals(0, #started)
+                vim.api.nvim_buf_delete(buf, { force = true })
+            end)
+        end)
+
         it("a lost connection stops the controlled clients (managed stop) and holds their buffers", function()
             local obs = fake_obs(function(m) if m == "get" then return dstate({ server = "fakesrv" }) end end)
             daemon_index(obs)

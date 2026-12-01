@@ -34,6 +34,11 @@ How to write an entry (the same format as loomworks' CHANGELOG):
   `--compile-commands-dir`) is now restarted with the database directory as
   soon as the state delivers it, instead of only when the next file is
   opened (#455).
+- A C/C++ file of another workspace opened right after a cwd or session
+  switch no longer starts the stock clangd (without the workspace's
+  database) while the switch prompt is open: it is held until the switch is
+  answered — loaded, it starts with the new workspace's database; declined,
+  it gets the stock server (#456).
 
 ## 0.2.4 - 2026-11-30
 

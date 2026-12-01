@@ -30,6 +30,43 @@ function M.decide(opts)
     return "skip"
 end
 
+--- Roots an auto-load prompt is open for (spec §13.3): the LSP gate keeps
+--- the buffers under them held, with no safety timeout, until it is answered
+--- (§9.7).
+--- @type table<string, true>
+M._prompting = {}
+
+--- Whether an auto-load prompt is open for a root `path` lies under.
+--- @param path string
+--- @return boolean
+function M.prompting(path)
+    if type(path) ~= "string" or path == "" then return false end
+    local under = require("loomworks.views").under
+    for root in pairs(M._prompting) do
+        if under(root, path) then return true end
+    end
+    return false
+end
+
+--- Ask whether to load the workspace at `root`; "y" loads it. Any other
+--- answer (or none) emits `auto_load_declined` with the root, so the buffers
+--- the gate held for it take the fallback (§9.7).
+--- @param root string
+--- @param prompt string
+local function ask(root, prompt)
+    local lw = require("loomworks")
+    M._prompting[root] = true
+    vim.ui.input({ prompt = prompt }, function(input)
+        M._prompting[root] = nil
+        if input and input:lower() == "y" then
+            lw.setup({ root = root })
+            -- Loaded: the new workspace resolves the held buffers.
+            if lw.workspace_root() ~= nil then return end
+        end
+        lw._emit("auto_load_declined", root)
+    end)
+end
+
 --- Check cwd and perform auto-load if appropriate.
 --- Called by autocmds and on plugin load. The root is resolved with the same
 --- upward search `lw` uses (root_finder, spec §1.1/§13.2): it walks up from
@@ -76,24 +113,10 @@ function M.check_cwd()
             vim.log.levels.INFO
         )
     elseif action == "prompt" then
-        vim.ui.input(
-            { prompt = "Workspace found at " .. cwd_root .. ", load? (y/n) " },
-            function(input)
-                if input and input:lower() == "y" then
-                    lw.setup({ root = cwd_root })
-                end
-            end
-        )
+        ask(cwd_root, "Workspace found at " .. cwd_root .. ", load? (y/n) ")
     elseif action == "prompt_switch" then
         local name = vim.fn.fnamemodify(cwd_root, ":t")
-        vim.ui.input(
-            { prompt = "Switch workspace to " .. name .. "? (y/n) " },
-            function(input)
-                if input and input:lower() == "y" then
-                    lw.setup({ root = cwd_root })
-                end
-            end
-        )
+        ask(cwd_root, "Switch workspace to " .. name .. "? (y/n) ")
     end
 end
 

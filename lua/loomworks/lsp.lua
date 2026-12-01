@@ -569,19 +569,28 @@ local function gate_disarm_timer()
     end
 end
 
---- Release every queued buffer by running its resolver. For a managed server
---- (§9.8) the resolver decides start / withhold / fallback; for a plain gated
---- resolver it is the integration's own routing. Drops entries whose buffer is
---- gone. Used both on the ready signal and on the terminal drains.
-local function gate_release()
-    gate_disarm_timer()
-    local pending = _gate_queue
-    _gate_queue = {}
-    for _, e in ipairs(pending) do
-        if vim.api.nvim_buf_is_valid(e.bufnr) then
-            pcall(e.resolve, e.bufnr, e.on_dir)
-        end
-    end
+--- The root of ANOTHER workspace a buffer lies in (§9.7): a workspace root is
+--- in effect (observed or configured), the buffer is not under it, and a
+--- workspace marker is found walking up from the buffer's path. Such a
+--- buffer is held as if no workspace were loaded — typically right after a
+--- cwd or session switch, before the switch is answered — so it is never
+--- decided against the workspace it does not belong to. nil otherwise.
+--- @param bufnr integer
+--- @return string|nil
+local function other_workspace_root(bufnr)
+    local root = source.root() or workspace_root()
+    if not root or buf_under_root(bufnr, root) then return nil end
+    return detect_workspace_root(bufnr)
+end
+
+--- Whether an auto-load prompt (§13.3) is open for the root a buffer lies
+--- under: its buffers stay held, with no safety timeout, until it is answered.
+--- @param bufnr integer
+--- @return boolean
+local function prompt_open_for(bufnr)
+    local ok, auto_load = pcall(require, "loomworks.auto_load")
+    if not ok or type(auto_load.prompting) ~= "function" then return false end
+    return auto_load.prompting(vim.api.nvim_buf_get_name(bufnr))
 end
 
 --- Arm the safety timeout (once). If no readiness/failure signal arrives, the
@@ -592,19 +601,73 @@ end
 --- configuration" Waiting: no timeout); in daemon mode it bounds only the
 --- wait for the daemon's `ready`, and a buffer it resolves is decided
 --- against the daemon's state (still waiting by then: it stays `held`).
+--- A buffer under an open auto-load prompt's root outlives it (§13.3).
+local gate_release
 local function gate_arm_timer()
     if _gate_timer or source.waiting() then return end
     _gate_timer = vim.uv.new_timer()
     local ms = M._gate_timeout_ms or GATE_TIMEOUT_MS
     _gate_timer:start(ms, 0, function()
-        vim.schedule(gate_release)
+        vim.schedule(function() gate_release("timeout") end)
     end)
+end
+
+--- Release queued buffers by running their resolvers. For a managed server
+--- (§9.8) the resolver decides start / withhold / fallback; for a plain gated
+--- resolver it is the integration's own routing. Drops entries whose buffer is
+--- gone. `why`:
+---   "ready"    the observed workspace's state changed (ready / unavailable):
+---              a buffer of ANOTHER workspace stays held (its own load, the
+---              timeout or the prompt's answer resolves it);
+---   "timeout"  the safety timeout;
+---   "declined" an auto-load prompt for `root` was declined: only the buffers
+---              under `root` are resolved (the fallback);
+---   "drain"    the workspace closed;
+---   "reset"    everything goes, open prompts included.
+--- Except on "reset", a buffer under an open auto-load prompt's root stays
+--- held (§9.7, §13.3). Whatever stays held keeps (or gets) the safety timeout
+--- unless only open prompts hold it.
+--- @param why "ready"|"timeout"|"declined"|"drain"|"reset"
+--- @param root? string the declined prompt's root
+gate_release = function(why, root)
+    if why == "timeout" or why == "reset" then gate_disarm_timer() end
+    local pending = _gate_queue
+    _gate_queue = {}
+    local kept, needs_timer = {}, false
+    for _, e in ipairs(pending) do
+        if vim.api.nvim_buf_is_valid(e.bufnr) then
+            local keep = false
+            if why ~= "reset" then
+                if prompt_open_for(e.bufnr) then
+                    keep = true
+                elseif why == "declined" then
+                    keep = not (root and buf_under_root(e.bufnr, root))
+                    needs_timer = needs_timer or keep
+                elseif why == "ready" and other_workspace_root(e.bufnr) then
+                    keep, needs_timer = true, true
+                end
+            end
+            if keep then
+                kept[#kept + 1] = e
+            else
+                pcall(e.resolve, e.bufnr, e.on_dir)
+            end
+        end
+    end
+    -- (A resolver may have queued anew meanwhile.)
+    vim.list_extend(kept, _gate_queue)
+    _gate_queue = kept
+    if #_gate_queue == 0 then
+        gate_disarm_timer()
+    elseif needs_timer then
+        gate_arm_timer()
+    end
 end
 
 --- Reset gate state on a workspace swap/reload: drain any held buffers (so
 --- none hang across the reload) and clear the timer.
 local function gate_reset()
-    gate_release()
+    gate_release("reset")
 end
 
 --- Route an integration's `root_dir` resolution through the readiness gate
@@ -612,7 +675,10 @@ end
 --- logic (routed → project entry, else fallback). Behavior:
 ---   * workspace ready, OR no known workspace root → resolve now;
 ---   * buffer NOT under the workspace root → resolve now (never held);
----   * under-root AND not-ready → queue; do not call on_dir yet.
+---   * under-root AND not-ready → queue; do not call on_dir yet;
+---   * inside ANOTHER workspace than the one in effect → queue, whatever that
+---     one's readiness (released by its own load, the safety timeout, or the
+---     answer to an open auto-load prompt).
 --- Excluded buffers are handled by the integration BEFORE calling this, so they
 --- always take the immediate fall-through.
 --- @param bufnr integer
@@ -620,19 +686,24 @@ end
 --- @param resolve fun(bufnr: integer, on_dir: fun(root: string))
 --- @param server? string managed server name — records the per-buffer `held` status (§9.8)
 function M.gated_root_dir(bufnr, on_dir, resolve, server)
-    -- Ready: a workspace is loaded and its owned databases are in place.
-    if workspace_loaded_and_ready() then
-        return resolve(bufnr, on_dir)
-    end
-    -- Daemon mode, the configuration unavailable: nothing to wait for — the
-    -- resolver withholds (§9.8 `withheld_daemon` / `withheld_error`).
-    if (source.daemon_phase()) == "unavailable" then
-        return resolve(bufnr, on_dir)
+    -- A buffer of ANOTHER workspace than the one in effect (§9.7): held as if
+    -- no workspace were loaded — that workspace's readiness is not its own.
+    local other = other_workspace_root(bufnr)
+    if not other then
+        -- Ready: a workspace is loaded and its owned databases are in place.
+        if workspace_loaded_and_ready() then
+            return resolve(bufnr, on_dir)
+        end
+        -- Daemon mode, the configuration unavailable: nothing to wait for — the
+        -- resolver withholds (§9.8 `withheld_daemon` / `withheld_error`).
+        if (source.daemon_phase()) == "unavailable" then
+            return resolve(bufnr, on_dir)
+        end
     end
     -- Not ready. Hold only if this buffer belongs to a loomworks workspace — the
     -- configured (pending/loaded) root, else one detected from the buffer's own
     -- path (session-restored buffers resolve before auto-load sets the root).
-    local root = workspace_root() or detect_workspace_root(bufnr)
+    local root = other or workspace_root() or detect_workspace_root(bufnr)
     if not root or not buf_under_root(bufnr, root) then
         return resolve(bufnr, on_dir)
     end
@@ -1382,7 +1453,7 @@ function M._on_source_changed()
     for _, dir in ipairs(ch.written) do M.on_owned_database_changed(dir) end
     local phase = source.daemon_phase()
     if phase == "unavailable" or workspace_loaded_and_ready() then
-        gate_release()
+        gate_release("ready")
     elseif phase == "loaded" and #_gate_queue > 0 then
         -- In use but not `ready`: the safety timeout bounds this wait only.
         gate_arm_timer()
@@ -1406,9 +1477,14 @@ local function wire_listeners()
         -- re-evaluate, so buffers parked `held` or withheld under the closed
         -- workspace fall back to the stock server instead of staying withheld
         -- (§9.7 / §9.8). Running clients are left to the re-evaluation.
-        gate_release()
+        gate_release("drain")
         M.reevaluate()
         lsp_config.clear_memo()
+    end)
+    lw.on("auto_load_declined", function(root)
+        -- An auto-load prompt for `root` was declined (§13.3): the buffers
+        -- held under it take the fallback, as for a workspace nobody loads.
+        gate_release("declined", root)
     end)
 end
 
