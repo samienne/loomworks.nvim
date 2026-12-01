@@ -161,3 +161,131 @@ describe("clangd _needs_restart_for_dir", function()
             { "clangd", "--compile-commands-dir=/w/build/other" }, DIR))
     end)
 end)
+
+-- ---------------------------------------------------------------------------
+-- A clangd started before the LSP state arrived (gate timeout → stock start,
+-- no `--compile-commands-dir`) is restarted once the state delivers a usable
+-- database dir (spec/plugin.md §9.8: a client restarts when its resolved
+-- database directory differs) — on the FIRST state too, when there is no
+-- previous state to compare against. Real Neovim client, in-process fake
+-- server (vim.lsp.rpc.start is stubbed), the real lsp_source module patched.
+-- ---------------------------------------------------------------------------
+
+describe("clangd on_active_set_changed: client started without the state's dir", function()
+    local source = require("loomworks.lsp_source")
+    local ROOT, DB, saved, rec, entry, started
+
+    local function fake_server(dispatchers)
+        local closing, id = false, 0
+        local srv = {}
+        function srv.request(method, _, callback)
+            id = id + 1
+            if method == "initialize" then
+                callback(nil, { capabilities = {} })
+            elseif method == "shutdown" then
+                callback(nil, vim.NIL)
+            end
+            return true, id
+        end
+        function srv.notify(method)
+            if method == "exit" and not closing then
+                closing = true
+                vim.schedule(function() dispatchers.on_exit(0, 15) end)
+            end
+            return true
+        end
+        function srv.is_closing() return closing end
+        function srv.terminate() closing = true end
+        return srv
+    end
+
+    --- Start a "clangd" client through the real cmd_factory.
+    local function start_client()
+        local b = vim.api.nvim_create_buf(true, false)
+        vim.api.nvim_buf_set_name(b, ROOT .. "/src/x" .. b .. ".cpp")
+        local id = vim.lsp.start({
+            name = "clangd",
+            cmd = clangd.cmd_factory({ vim.v.progpath }),
+            root_dir = ROOT,
+        }, { bufnr = b, reuse_client = function() return false end })
+        assert.is_truthy(id)
+        assert.is_true(vim.wait(2000, function()
+            local c = vim.lsp.get_client_by_id(id)
+            return c ~= nil and c.initialized == true
+        end, 10))
+        return vim.lsp.get_client_by_id(id)
+    end
+
+    local function has_dir(args, dir)
+        for _, a in ipairs(args or {}) do
+            if a == "--compile-commands-dir=" .. dir then return true end
+        end
+        return false
+    end
+
+    before_each(function()
+        ROOT = vim.fs.normalize(vim.fn.tempname())
+        DB = ROOT .. "/build/cc"
+        vim.fn.mkdir(DB, "p")
+        vim.fn.mkdir(ROOT .. "/src", "p")
+        local f = assert(io.open(DB .. "/compile_commands.json", "w"))
+        f:write("[]")
+        f:close()
+        entry = { server = "clangd", root_dir = ROOT, compile_commands_dir = DB,
+            db_state = "ready" }
+        rec = { project = "App", entries = { entry } }
+        started = false
+        saved = {
+            loaded = source.loaded, projects = source.projects,
+            find_by_root = source.find_by_root, options = source.options,
+            rpc_start = vim.lsp.rpc.start, enable = vim.lsp.enable,
+        }
+        source.options = function() return nil end
+        vim.lsp.rpc.start = function(_, dispatchers) return fake_server(dispatchers) end
+        -- restart_clients re-enables the stock config; record it instead.
+        vim.lsp.enable = function(name) if name == "clangd" then started = true end end
+    end)
+
+    after_each(function()
+        for _, c in ipairs(vim.lsp.get_clients({ name = "clangd" })) do c:stop(true) end
+        vim.wait(1000, function() return #vim.lsp.get_clients({ name = "clangd" }) == 0 end, 10)
+        source.loaded, source.projects = saved.loaded, saved.projects
+        source.find_by_root, source.options = saved.find_by_root, saved.options
+        vim.lsp.rpc.start, vim.lsp.enable = saved.rpc_start, saved.enable
+        pcall(vim.fn.delete, ROOT, "rf")
+    end)
+
+    it("restarts it with the dir when the first state arrives", function()
+        -- No LSP state yet: the client starts without --compile-commands-dir.
+        source.loaded = function() return false end
+        source.projects = function() return {} end
+        source.find_by_root = function() return nil, nil end
+        local client = start_client()
+        assert.is_false(has_dir(clangd.get_resolved_cmd(ROOT), DB))
+
+        -- The state arrives (first load: no previous state) with a usable dir.
+        source.loaded = function() return true end
+        source.projects = function() return { rec } end
+        source.find_by_root = function() return rec, entry end
+        clangd.on_active_set_changed()
+
+        assert.is_true(vim.wait(2000, function() return client:is_stopped() end, 10),
+            "the dir-less client must be stopped for a restart")
+        assert.is_true(vim.wait(1000, function() return started end, 10),
+            "clangd must be re-enabled to start with the dir")
+    end)
+
+    it("leaves a client already carrying the dir alone", function()
+        source.loaded = function() return true end
+        source.projects = function() return { rec } end
+        source.find_by_root = function() return rec, entry end
+        local client = start_client()
+        assert.is_true(has_dir(clangd.get_resolved_cmd(ROOT), DB))
+
+        clangd.on_active_set_changed()
+        clangd.on_active_set_changed()
+        vim.wait(200, function() return client:is_stopped() end, 10)
+        assert.is_false(client:is_stopped())
+        assert.is_false(started)
+    end)
+end)

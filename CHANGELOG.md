@@ -29,6 +29,12 @@ How to write an entry (the same format as loomworks' CHANGELOG):
 
 ## Unreleased
 
+### Fixed
+- A clangd started before the workspace's LSP state arrived (without its
+  `--compile-commands-dir`) is now restarted with the database directory as
+  soon as the state delivers it, instead of only when the next file is
+  opened (#455).
+
 ## 0.2.4 - 2026-11-30
 
 ### Added

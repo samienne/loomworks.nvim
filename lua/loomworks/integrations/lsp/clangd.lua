@@ -480,17 +480,30 @@ function M.on_active_set_changed()
 
             -- A now-withheld entry is stopped by core's re-evaluation (§9.8),
             -- never restarted into a database-less state here.
+            -- Restart when the entry changed since the previous state, or when
+            -- a running client's resolved cmd lacks (or differs from) the dir
+            -- the entry now resolves — the same check `reconcile_on_attach`
+            -- uses. The latter covers a client started before the first state
+            -- arrived (gate timeout → no `--compile-commands-dir`): there is
+            -- no previous state then, and the DB may already be fresh (no
+            -- owned-database nudge).
             local prev = _client_state[key]
-            if prev and not M.withhold_reason(entry) and (prev.binary ~= new.binary
-                    or prev.compile_commands_dir ~= new.compile_commands_dir) then
+            local changed = prev ~= nil and (prev.binary ~= new.binary
+                or prev.compile_commands_dir ~= new.compile_commands_dir)
+            local stale = M._needs_restart_for_dir(_resolved_cmd[key],
+                new.compile_commands_dir)
+            if not M.withhold_reason(entry) and (changed or stale) then
                 local clients = find_clients(key)
                 if #clients > 0 then
                     local parts = {}
-                    if new.compile_commands_dir ~= prev.compile_commands_dir then
+                    if not changed then
+                        parts[#parts + 1] = "applying compile_commands: "
+                            .. new.compile_commands_dir
+                    elseif new.compile_commands_dir ~= prev.compile_commands_dir then
                         parts[#parts + 1] = "compile_commands: "
                             .. (new.compile_commands_dir or "none")
                     end
-                    if new.binary ~= prev.binary then
+                    if changed and new.binary ~= prev.binary then
                         parts[#parts + 1] = "binary: " .. (new.binary or "default")
                     end
                     vim.notify("loomworks: restarting clangd for " .. rec.project
