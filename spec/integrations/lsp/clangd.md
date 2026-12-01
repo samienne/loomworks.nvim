@@ -87,8 +87,27 @@ a workspace project, so the integration implements plugin.md §9.3
 | Entry | Result |
 |-------|--------|
 | `db_state == "unconfigured"` | `"unconfigured"` — the active unit (or the unit the database is redirected to) is not configured on this machine, or there is no active profile |
+| `db_error` set (a non-empty string) | `"db_failed"` — the last regeneration of the owned database failed ([API.md](../../protocol/API.md) §13 `db_error`); the database on disk, if any, does not match the last configure |
+| `db_fresh == false` | `"db_stale"` — the owned database is not yet regenerated from the unit's last configure: a regeneration is pending or running, or the configure output does not allow one yet |
 | `db_state` ready but no `compile_commands_dir`, or no `compile_commands.json` in it | `"no_db"` — configured here, but no database exists (yet). In the default path the §9.7 hold already waits for generation, so this is reached only when generation is impossible or failed |
 | otherwise | `nil` — start |
+
+The rows are checked in this order. `db_fresh` and `db_error` are optional
+(loomworks 0.2.5+): an entry without `db_fresh` — an older daemon, or a
+module that cannot tell — counts as fresh, so it is decided by the database
+on disk alone, as before. A stale or failed database is **held with no
+fallback and no timeout**: a clangd started on it (or on the stock
+discovery) is exactly the wrong-flags state this rule exists to prevent, so
+the buffer stays withheld until the daemon reports the database fresh with
+no error. A running client whose entry turns stale or failed (a
+reconfigure) is stopped through the managed-stop path like any client whose
+entry becomes withheld (plugin.md §9.8 *Re-evaluation*), and started again —
+with the entry's `--compile-commands-dir` — once it is fresh.
+
+The status page names the reason after "clangd withheld —": `"db_stale"` as
+"compile_commands regenerating", `"db_failed"` as "compile_commands
+generation failed: <first line of `db_error`>"; the statusline component
+shows `(db stale)` / `(db failed)` (plugin.md UI §4).
 
 A withheld buffer gets **no clangd client** (plugin.md §9.8): not a clangd
 started without `--compile-commands-dir`. It starts automatically once the

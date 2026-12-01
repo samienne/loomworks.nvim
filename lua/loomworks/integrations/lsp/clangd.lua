@@ -321,13 +321,18 @@ end
 
 --- Whether a clangd entry can back a running server (spec/plugin.md §9.3/§9.8, clangd
 --- spec §3.1). nil → start; "unconfigured" → the unit supplying the database
---- is not configured on this machine (or no active profile); "no_db" →
---- configured here, but no compile_commands.json exists (yet).
+--- is not configured on this machine (or no active profile); "db_failed" →
+--- the entry reports `db_error` (its last regeneration failed); "db_stale" →
+--- the entry reports `db_fresh = false` (not yet regenerated from the last
+--- configure; an absent `db_fresh`, from an older daemon, counts as fresh);
+--- "no_db" → configured here, but no compile_commands.json exists (yet).
 --- @param entry table|nil
 --- @return string|nil reason
 function M.withhold_reason(entry)
     if not entry then return nil end
     if entry.db_state == "unconfigured" then return "unconfigured" end
+    if type(entry.db_error) == "string" and entry.db_error ~= "" then return "db_failed" end
+    if entry.db_fresh == false then return "db_stale" end
     if not resolve_compile_commands_dir(entry) then return "no_db" end
     return nil
 end
@@ -336,7 +341,23 @@ end
 local WITHHELD_TEXT = {
     unconfigured = "active configuration not configured on this machine",
     no_db = "no compile_commands.json yet",
+    db_stale = "compile_commands regenerating",
+    db_failed = "compile_commands generation failed",
 }
+
+--- The status-page label of a withheld entry (clangd spec §3.1): the reason's
+--- text, and for a failed generation the first line of its `db_error`.
+--- @param reason string
+--- @param entry table
+--- @return string
+local function withheld_label(reason, entry)
+    local text = WITHHELD_TEXT[reason] or reason
+    if reason == "db_failed" then
+        local first = (entry.db_error:match("^[^\r\n]*") or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if first ~= "" then text = text .. ": " .. first end
+    end
+    return "clangd withheld \u{2014} " .. text
+end
 
 --- Get resolved cmd args for a root_dir (used by status display).
 --- @param root_dir string normalized root directory
@@ -426,8 +447,7 @@ function M.status_extras(entry)
         clangd_bin = entry.binary,
         binary_required = entry.binary_required,
         withheld = withheld,
-        withheld_label = withheld and ("clangd withheld \u{2014} "
-            .. (WITHHELD_TEXT[withheld] or withheld)) or nil,
+        withheld_label = withheld and withheld_label(withheld, entry) or nil,
     }
 end
 

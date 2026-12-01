@@ -15,7 +15,7 @@
 ---   @field root_dir_factory? fun(fallback?): function           -- root_dir function (used by build_config + lspconfig users)
 ---   @field get_resolved_cmd? fun(root_dir: string): string[]|nil
 ---   @field status_extras? fun(entry: table): table              -- fields for status page
----   @field withhold_reason? fun(entry: table): string|nil       -- §9.8: nil → may start; "unconfigured"/"no_db" → withhold (no client)
+---   @field withhold_reason? fun(entry: table): string|nil       -- §9.8: nil → may start; a reason ("unconfigured", "no_db", "db_stale", "db_failed") → withhold (no client)
 ---   @field on_active_set_changed? fun()                         -- wired by lsp.lua
 ---   @field reconcile_on_attach? fun(client: vim.lsp.Client)     -- wired by lsp.lua (LspAttach); fix stale cmd from a startup race
 ---   @field on_owned_database_changed? fun(root_dir: string)     -- wired by lsp.lua (§9.7 nudge); reconcile-if-needed when an owned DB appears
@@ -756,7 +756,8 @@ end
 --- Severity order for aggregating a buffer's per-server statuses.
 local STATE_RANK = {
     none = 0, ok = 1, held = 2,
-    withheld_no_db = 3, withheld_unconfigured = 4, withheld_daemon = 5, withheld_error = 6,
+    withheld_no_db = 3, withheld_db_stale = 4, withheld_db_failed = 5,
+    withheld_unconfigured = 6, withheld_daemon = 7, withheld_error = 8,
 }
 
 --- Record a buffer's status for one server; redraws statuslines on change.
@@ -827,18 +828,20 @@ end
 --- @return table|nil entry, string|nil reason
 local function workspace_entry(server)
     local integration = _integrations[server]
-    local any, any_unconfigured = false, false
+    local first, any_unconfigured = nil, false
     for _, rec in ipairs(source.projects()) do
         local entry = lsp_config.entry(rec, server)
         if entry and entry.root_dir then
-            any = true
             local reason = withhold_reason(integration, entry)
             if not reason then return entry, nil end
+            first = first or reason
             if reason == "unconfigured" then any_unconfigured = true end
         end
     end
-    if not any then return nil, nil end
-    return nil, any_unconfigured and "unconfigured" or "no_db"
+    if not first then return nil, nil end
+    -- "unconfigured" when any entry reports it, else the first entry's reason
+    -- in key order ("no_db", "db_stale", "db_failed").
+    return nil, any_unconfigured and "unconfigured" or first
 end
 
 --- Decide what a managed server should do for a buffer right now (§9.8).
