@@ -203,10 +203,13 @@ describe("clangd withhold_reason / db_state", function()
 
     it("withholds a database not regenerated from the last configure (db_fresh = false)", function()
         local e = { db_state = "ready", compile_commands_dir = DB, db_fresh = false }
-        assert.equals("db_stale", clangd.withhold_reason(e))
+        local reason, start_only = clangd.withhold_reason(e)
+        assert.equals("db_stale", reason)
+        -- Start-only (plugin.md §9.3): a running clangd keeps running.
+        assert.is_true(start_only)
         local extras = clangd.status_extras(e)
         assert.equals("db_stale", extras.withheld)
-        assert.equals("clangd withheld \u{2014} compile_commands regenerating", extras.withheld_label)
+        assert.equals("clangd: compile_commands regenerating", extras.withheld_label)
         -- Stale wins over a missing database: it says why there is none yet.
         assert.equals("db_stale", clangd.withhold_reason({ db_state = "ready", db_fresh = false }))
     end)
@@ -214,17 +217,24 @@ describe("clangd withhold_reason / db_state", function()
     it("withholds a database whose regeneration failed (db_error), naming its first line", function()
         local e = { db_state = "ready", compile_commands_dir = DB, db_fresh = false,
             db_error = "cmake file-api reply missing\nsecond line" }
-        assert.equals("db_failed", clangd.withhold_reason(e))
+        local reason, start_only = clangd.withhold_reason(e)
+        assert.equals("db_failed", reason)
+        assert.is_true(start_only)
         local extras = clangd.status_extras(e)
         assert.equals("db_failed", extras.withheld)
-        assert.equals("clangd withheld \u{2014} compile_commands generation failed: cmake file-api reply missing",
+        assert.equals("clangd: compile_commands generation failed: cmake file-api reply missing",
             extras.withheld_label)
         -- db_error alone withholds too.
         assert.equals("db_failed", clangd.withhold_reason({ db_state = "ready", compile_commands_dir = DB,
             db_error = "boom" }))
-        -- An unconfigured entry stays unconfigured.
-        assert.equals("unconfigured", clangd.withhold_reason({ db_state = "unconfigured", db_fresh = false,
-            db_error = "boom" }))
+        -- An unconfigured entry stays unconfigured, and is not start-only.
+        local r2, so2 = clangd.withhold_reason({ db_state = "unconfigured", db_fresh = false,
+            db_error = "boom" })
+        assert.equals("unconfigured", r2)
+        assert.is_nil(so2)
+        local r3, so3 = clangd.withhold_reason({ db_state = "ready" })
+        assert.equals("no_db", r3)
+        assert.is_nil(so3)
     end)
 
     it("an absent db_fresh (older daemon) or db_fresh = true with no error starts", function()

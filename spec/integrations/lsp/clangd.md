@@ -95,21 +95,39 @@ a workspace project, so the integration implements plugin.md §9.3
 The rows are checked in this order. `db_fresh` and `db_error` are optional
 (loomworks 0.2.5+): an entry without `db_fresh` — an older daemon, or a
 module that cannot tell — counts as fresh, so it is decided by the database
-on disk alone, as before. A stale or failed database is **held with no
-fallback and no timeout**: a clangd started on it (or on the stock
-discovery) is exactly the wrong-flags state this rule exists to prevent, so
-the buffer stays withheld until the daemon reports the database fresh with
-no error. A running client whose entry turns stale or failed (a
-reconfigure) is stopped through the managed-stop path like any client whose
-entry becomes withheld (plugin.md §9.8 *Re-evaluation*), and started again —
-with the entry's `--compile-commands-dir` — once it is fresh.
+on disk alone, as before.
 
-The status page names the reason after "clangd withheld —": `"db_stale"` as
-"compile_commands regenerating", `"db_failed"` as "compile_commands
-generation failed: <first line of `db_error`>"; the statusline component
-shows `(db stale)` / `(db failed)` (plugin.md UI §4).
+`"db_stale"` and `"db_failed"` are **start-only** reasons (plugin.md §9.3,
+`withhold_reason` returns `true` as its second value; `"unconfigured"` and
+`"no_db"` are not):
 
-A withheld buffer gets **no clangd client** (plugin.md §9.8): not a clangd
+- **No clangd running for the entry's `root_dir`** — the buffer is held with
+  no fallback and no timeout: a clangd started on that database (or on the
+  stock discovery) is exactly the wrong-flags state this rule prevents. It
+  starts, with the entry's `--compile-commands-dir`, once the daemon reports
+  the database fresh with no error.
+- **A clangd already running for it** (typically: a reconfigure made the
+  database stale) — it **keeps running**; it is not stopped, and a new buffer
+  routed to the entry attaches to it. clangd reloads `compile_commands.json`
+  itself when the daemon rewrites it, so when the entry turns fresh again the
+  client is **not restarted** for having been stale; it is restarted only by
+  the `on_active_set_changed` rule (§7): its recorded
+  `--compile-commands-dir` differs from, or lacks, the directory the entry
+  resolves, or its binary changed. While the entry is stale or failed no
+  restart happens at all — not by `on_active_set_changed`, not by the
+  owned-database nudge, not by `reconcile_on_attach` — since it would start
+  clangd on a database that is not current; the comparison is made against
+  the state the client was started with, once the entry is fresh.
+
+In both cases the buffer's status is `withheld_db_stale` /
+`withheld_db_failed` (plugin.md §9.8), also for a buffer attached to the
+running client. The status page shows the reason: "clangd: compile_commands
+regenerating" for `"db_stale"`, "clangd: compile_commands generation failed:
+<first line of `db_error`>" for `"db_failed"` (the other reasons read
+"clangd withheld — <reason>"); the statusline component shows `(db stale)` /
+`(db failed)` (plugin.md UI §4).
+
+A withheld buffer with no running client to join gets **no clangd client** (plugin.md §9.8): not a clangd
 started without `--compile-commands-dir`. It starts automatically once the
 database becomes available — the unit is configured, the owned database is
 generated (completion signal, [loomworks core §8.4](https://github.com/samienne/loomworks/blob/main/spec/core/module-interface.md)), or the user switches to a profile
@@ -172,7 +190,13 @@ The user's explicit `capabilities` always wins.
   entry is still usable. Starting clients for newly usable buffers and
   stopping clients whose entry became withheld (§3.1) is done by the LSP layer's
   re-evaluation (plugin.md §9.8) through the managed-stop path; the hook does
-  not restart a client into a withheld state.
+  not restart a client into a withheld state. For an entry withheld for a
+  start-only reason (`"db_stale"`, `"db_failed"`, §3.1) the client keeps
+  running and the hook neither restarts it nor records the entry's new
+  state: the comparison is deferred until the entry is fresh, against the
+  state the client was started with. `reconcile_on_attach` and
+  `on_owned_database_changed` likewise never restart a client while its
+  entry is withheld.
 - **Deferred start (plugin.md §9.7)** normally holds clangd until the workspace is ready, so in the default path it starts already-correct and no startup restart occurs. `reconcile_on_attach(client)` remains as the repair path for the `lsp = false` opt-out (where loomworks cannot hold the start) and as a safety net: on attach, if a client's recorded cmd lacks the resolved `--compile-commands-dir`, it is restarted once. In the gated default path it finds the directory already applied and does nothing.
 
 ## 8. Status fields
@@ -186,7 +210,7 @@ page:
 | `binary_required` | `entry.binary_required` |
 | `compile_commands_dir` | `entry.compile_commands_dir` (or `(not found)`; `(unconfigured)` when `db_state` is `"unconfigured"`) |
 | `binary_resolved` | Whether the binary actually exists on disk |
-| `withheld` | `withhold_reason(entry)` (§3.1) — `nil` when clangd may run; shown on the status page as "clangd withheld — …" so the missing client is explained |
+| `withheld` | `withhold_reason(entry)` (§3.1) — `nil` when clangd may run; shown on the status page (`withheld_label`: "clangd withheld — …", or for a start-only reason "clangd: compile_commands …") so a missing client, or a client on a database that is not current, is explained |
 
 ## 9. Flag injection
 

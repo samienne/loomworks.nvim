@@ -161,8 +161,9 @@ return function(tree, ctx)
                 tree:leaf("compile_commands_dir: (not found)", "DiagnosticWarn")
             end
 
-            -- A withheld server (spec §9.8) has no client; say why, so the
-            -- missing client is explained rather than silent.
+            -- A withheld server (spec §9.8) has no client, or (a start-only
+            -- reason: stale / failed database) keeps a client on a database
+            -- that is not current; say why rather than stay silent.
             if entry.extra and entry.extra.withheld_label then
                 tree:leaf(entry.extra.withheld_label, "DiagnosticError")
             elseif #entry.clients == 0 then

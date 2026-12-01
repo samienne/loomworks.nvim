@@ -13,7 +13,8 @@
 --- through lualine's component `color` option; spec/plugin.md UI §4):
 ---   withheld_unconfigured → "(unconfigured)"
 ---   withheld_no_db        → "(no db)"
----   withheld_db_stale     → "(db stale)" (compile_commands regenerating)
+---   withheld_db_stale     → "(db stale)" (compile_commands regenerating; a
+---                           running clangd stays attached meanwhile)
 ---   withheld_db_failed    → "(db failed)" (compile_commands generation failed)
 ---   withheld_error        → "(ws error)"
 ---   withheld_daemon       → "(no lsp config)" (daemon mode: no LSP
