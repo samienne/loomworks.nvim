@@ -15,7 +15,7 @@
 ---   @field root_dir_factory? fun(fallback?): function           -- root_dir function (used by build_config + lspconfig users)
 ---   @field get_resolved_cmd? fun(root_dir: string): string[]|nil
 ---   @field status_extras? fun(entry: table): table              -- fields for status page
----   @field withhold_reason? fun(entry: table): string|nil       -- §9.8: nil → may start; "unconfigured"/"no_db" → withhold (no client)
+---   @field withhold_reason? fun(entry: table): string|nil, boolean|nil -- §9.8: nil → may start; a reason ("unconfigured", "no_db", "db_stale", "db_failed") → withhold (no client); second value true → start-only (a running client keeps running, new buffers join it)
 ---   @field on_active_set_changed? fun()                         -- wired by lsp.lua
 ---   @field reconcile_on_attach? fun(client: vim.lsp.Client)     -- wired by lsp.lua (LspAttach); fix stale cmd from a startup race
 ---   @field on_owned_database_changed? fun(root_dir: string)     -- wired by lsp.lua (§9.7 nudge); reconcile-if-needed when an owned DB appears
@@ -756,7 +756,8 @@ end
 --- Severity order for aggregating a buffer's per-server statuses.
 local STATE_RANK = {
     none = 0, ok = 1, held = 2,
-    withheld_no_db = 3, withheld_unconfigured = 4, withheld_daemon = 5, withheld_error = 6,
+    withheld_no_db = 3, withheld_db_stale = 4, withheld_db_failed = 5,
+    withheld_unconfigured = 6, withheld_daemon = 7, withheld_error = 8,
 }
 
 --- Record a buffer's status for one server; redraws statuslines on change.
@@ -799,50 +800,88 @@ function M.buf_state(bufnr)
     return best
 end
 
---- Ask an integration whether `entry` must be withheld. nil → may start.
+--- Per-pass memo (entry table → { reason, start_only }) so one re-evaluation
+--- over many buffers stats each entry's database once. Only set during
+--- `reevaluate_now`.
+--- @type table<table, table|false>|nil
+local _reason_memo = nil
+
+--- Ask an integration whether `entry` must be withheld. nil → may start. The
+--- second value marks a start-only reason (§9.3): it holds only a server not
+--- yet running for the entry.
 --- @param integration loomworks.LspIntegration|nil
 --- @param entry table
 --- @return string|nil reason
---- Per-pass memo (entry table → reason) so one re-evaluation over many
---- buffers stats each entry's database once. Only set during `reevaluate_now`.
---- @type table<table, string|false>|nil
-local _reason_memo = nil
-
+--- @return boolean start_only
 local function withhold_reason(integration, entry)
-    if not integration or not integration.withhold_reason then return nil end
-    if _reason_memo and _reason_memo[entry] ~= nil then
-        return _reason_memo[entry] or nil
-    end
-    local ok, reason = pcall(integration.withhold_reason, entry)
+    if not integration or not integration.withhold_reason then return nil, false end
+    local m = _reason_memo and _reason_memo[entry]
+    if m then return m[1], m[2] end
+    if m == false then return nil, false end
+    local ok, reason, start_only = pcall(integration.withhold_reason, entry)
     if not ok then reason = nil end
-    if _reason_memo then _reason_memo[entry] = reason or false end
-    return reason
+    start_only = reason ~= nil and start_only == true
+    if _reason_memo then _reason_memo[entry] = reason and { reason, start_only } or false end
+    return reason, start_only
+end
+
+--- Whether a client of `server` is running (not stopped) for `root_dir`: a
+--- buffer withheld for a start-only reason joins it (§9.8 *Decision*).
+--- @param server string
+--- @param root_dir string
+--- @return boolean
+local function client_running_for(server, root_dir)
+    local want = norm_cmp(root_dir)
+    for _, client in ipairs(vim.lsp.get_clients({ name = server })) do
+        local stopped = type(client.is_stopped) == "function" and client:is_stopped()
+        if not stopped and client.root_dir and norm_cmp(client.root_dir) == want then
+            return true
+        end
+    end
+    return false
+end
+
+--- Whether a buffer withheld for a start-only reason may attach to the
+--- client already running for its entry (§9.8 *Decision*).
+--- @param server string
+--- @param entry table
+--- @param start_only boolean
+--- @return boolean
+local function joins_running(server, entry, start_only)
+    return start_only and client_running_for(server, entry.root_dir) or false
 end
 
 --- The workspace entry for a buffer under the root that belongs to no project
 --- (spec §9.8 *Decision*): the first usable entry over the projects in key
---- order. Returns (entry) when one is usable, (nil, reason) when entries exist
---- but none is usable, (nil, nil) when no project emits an entry.
+--- order — usable, or withheld for a start-only reason with its client
+--- running. Returns (entry, reason) when one is (reason nil when usable),
+--- (nil, reason) when entries exist but none is, (nil, nil) when no project
+--- emits an entry.
 --- @param server string
 --- @return table|nil entry, string|nil reason
 local function workspace_entry(server)
     local integration = _integrations[server]
-    local any, any_unconfigured = false, false
+    local first, any_unconfigured = nil, false
     for _, rec in ipairs(source.projects()) do
         local entry = lsp_config.entry(rec, server)
         if entry and entry.root_dir then
-            any = true
-            local reason = withhold_reason(integration, entry)
+            local reason, start_only = withhold_reason(integration, entry)
             if not reason then return entry, nil end
+            if joins_running(server, entry, start_only) then return entry, reason end
+            first = first or reason
             if reason == "unconfigured" then any_unconfigured = true end
         end
     end
-    if not any then return nil, nil end
-    return nil, any_unconfigured and "unconfigured" or "no_db"
+    if not first then return nil, nil end
+    -- "unconfigured" when any entry reports it, else the first entry's reason
+    -- in key order ("no_db", "db_stale", "db_failed").
+    return nil, any_unconfigured and "unconfigured" or first
 end
 
 --- Decide what a managed server should do for a buffer right now (§9.8).
---- Returns the status and, for `ok`, the entry whose root the client uses.
+--- Returns the status and, when the buffer may attach, the entry whose root
+--- the client uses: for `ok`, and for a `withheld_<reason>` of a start-only
+--- reason whose client is already running (the buffer joins that client).
 --- `none` means "take the fallback path" (outside the workspace root, or no
 --- entry for the server).
 --- @param server string
@@ -881,8 +920,10 @@ local function decide(server, bufnr)
     if rec then
         local entry = lsp_config.entry(rec, server)
         if not entry or not entry.root_dir then return "none", nil end
-        local reason = withhold_reason(integration, entry)
-        if reason then return "withheld_" .. reason, nil end
+        local reason, start_only = withhold_reason(integration, entry)
+        if reason then
+            return "withheld_" .. reason, joins_running(server, entry, start_only) and entry or nil
+        end
         return "ok", entry
     end
 
@@ -891,7 +932,7 @@ local function decide(server, bufnr)
     if not root or not buf_under_root(bufnr, root) then return "none", nil end
 
     local entry, reason = workspace_entry(server)
-    if entry then return "ok", entry end
+    if entry then return reason and ("withheld_" .. reason) or "ok", entry end
     if reason then return "withheld_" .. reason, nil end
     return "none", nil
 end
@@ -926,7 +967,8 @@ end
 local function resolve_managed(server, bufnr, on_dir, fallback)
     local status, entry = decide(server, bufnr)
     set_buf_state(bufnr, server, status)
-    if status == "ok" and entry then
+    if entry then
+        -- `ok`, or a start-only withheld status joining the running client.
         clear_withheld(bufnr, server)
         on_dir(normalize(entry.root_dir))
     elseif status == "none" then
@@ -1023,9 +1065,9 @@ local function reevaluate_pass(retrigger)
             _buf_state[bufnr] = nil
         else
             for server in pairs(servers) do
-                local status = decide(server, bufnr)
+                local status, entry = decide(server, bufnr)
                 set_buf_state(bufnr, server, status)
-                if status == "ok" or status == "none" then
+                if entry or status == "none" then
                     servers[server] = nil
                     retrigger[bufnr] = retrigger[bufnr] or {}
                     retrigger[bufnr][server] = true
@@ -1037,6 +1079,10 @@ local function reevaluate_pass(retrigger)
 
     -- 2. Running clients whose buffers became withheld or now route to another
     --    entry: stop (managed — no auto-restart, no suppression) or detach.
+    --    A buffer withheld for a start-only reason (a stale / failed
+    --    database) stays on its client: `decide` gives it the entry, and its
+    --    status follows the entry (`withheld_db_stale` … then `ok` again)
+    --    with no stop or restart.
     --    Daemon mode with the state not in use (daemon.md §19.16 "Running
     --    clients"): waiting while connected, or an unavailable configuration,
     --    stops no client — a running client keeps running and its buffers
@@ -1052,12 +1098,13 @@ local function reevaluate_pass(retrigger)
                 for bufnr in pairs(client.attached_buffers or {}) do
                     if vim.api.nvim_buf_is_valid(bufnr) then
                         local status, entry = decide(server, bufnr)
-                        if status == "none"
-                            or (status == "ok" and entry and croot
-                                and norm_cmp(entry.root_dir) == croot) then
+                        if status == "none" then
                             keep = keep + 1
+                        elseif entry and croot and norm_cmp(entry.root_dir) == croot then
+                            keep = keep + 1
+                            set_buf_state(bufnr, server, status)
                         else
-                            moved[#moved + 1] = { bufnr = bufnr, status = status }
+                            moved[#moved + 1] = { bufnr = bufnr, status = status, entry = entry }
                         end
                     end
                 end
@@ -1072,7 +1119,7 @@ local function reevaluate_pass(retrigger)
                     end
                     for _, m in ipairs(moved) do
                         set_buf_state(m.bufnr, server, m.status)
-                        if m.status == "ok" then
+                        if m.entry then
                             retrigger[m.bufnr] = retrigger[m.bufnr] or {}
                             retrigger[m.bufnr][server] = true
                         else

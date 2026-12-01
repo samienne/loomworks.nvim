@@ -29,6 +29,18 @@ How to write an entry (the same format as loomworks' CHANGELOG):
 
 ## Unreleased
 
+### Fixed
+- clangd no longer starts on a stale compile-commands database: a clangd
+  not yet running for a project is held after a configure until `lw` has
+  regenerated the database, and while a regeneration has failed; it starts
+  with the new database as soon as it is current. A clangd already running
+  keeps running (it reloads the database itself) and new buffers of the
+  project join it; it is not restarted when the database turns current
+  unless its compile-commands directory changed. Meanwhile the status page
+  says why ("compile_commands regenerating", or "compile_commands
+  generation failed: <error>") and the `loomworks_lsp` lualine component
+  shows `(db stale)` / `(db failed)`. Needs `lw` 0.2.5 (#458).
+
 ## 0.2.5 - 2026-12-01
 
 ### Added

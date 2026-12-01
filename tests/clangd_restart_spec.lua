@@ -288,4 +288,48 @@ describe("clangd on_active_set_changed: client started without the state's dir",
         assert.is_false(client:is_stopped())
         assert.is_false(started)
     end)
+
+    -- clangd spec §3.1: a running clangd keeps running while its database is
+    -- stale or failed, and is not restarted for having been stale.
+    it("keeps a running client across stale → failed → fresh with the same dir", function()
+        source.loaded = function() return true end
+        source.projects = function() return { rec } end
+        source.find_by_root = function() return rec, entry end
+        local client = start_client()
+        clangd.on_active_set_changed()
+        entry.db_fresh = false
+        clangd.on_active_set_changed()
+        clangd.on_owned_database_changed(ROOT)
+        entry.db_error = "generation failed"
+        clangd.on_active_set_changed()
+        entry.db_fresh, entry.db_error = true, nil
+        clangd.on_active_set_changed()
+        clangd.on_owned_database_changed(ROOT)
+        vim.wait(200, function() return client:is_stopped() end, 10)
+        assert.is_false(client:is_stopped())
+        assert.is_false(started)
+    end)
+
+    it("defers a dir change seen while stale until the entry is fresh, then restarts", function()
+        source.loaded = function() return true end
+        source.projects = function() return { rec } end
+        source.find_by_root = function() return rec, entry end
+        local client = start_client()
+        clangd.on_active_set_changed()
+        local DB2 = ROOT .. "/build/cc2"
+        vim.fn.mkdir(DB2, "p")
+        vim.fn.writefile({ "[]" }, DB2 .. "/compile_commands.json")
+        entry.compile_commands_dir, entry.db_fresh = DB2, false
+        clangd.on_active_set_changed()
+        clangd.on_owned_database_changed(ROOT)
+        clangd.reconcile_on_attach(client)
+        vim.wait(200, function() return client:is_stopped() end, 10)
+        assert.is_false(client:is_stopped(), "no restart onto a stale database")
+        assert.is_false(started)
+        entry.db_fresh = true
+        clangd.on_active_set_changed()
+        assert.is_true(vim.wait(2000, function() return client:is_stopped() end, 10),
+            "restarted for the new dir once fresh")
+        assert.is_true(vim.wait(1000, function() return started end, 10))
+    end)
 end)

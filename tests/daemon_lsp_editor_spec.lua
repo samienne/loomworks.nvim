@@ -529,6 +529,121 @@ describe("the editor's LspConfig/1 client (§19.16 LSP configuration)", function
             vim.api.nvim_buf_delete(buf, { force = true })
         end)
 
+        it("a clangd not yet running is held while its database is stale or failed, and attaches once fresh (db_fresh / db_error)", function()
+            local clangd = require("loomworks.integrations.lsp.clangd")
+            lsp.register("fakeclangd", { withhold_reason = clangd.withhold_reason })
+            local db = vim.fs.normalize(vim.fn.tempname())
+            vim.fn.mkdir(db, "p")
+            vim.fn.writefile({ "[]" }, db .. "/compile_commands.json")
+            local retriggered = {}
+            local saved_retrigger = lsp._retrigger_attach
+            lsp._retrigger_attach = function(b, servers)
+                for s in pairs(servers) do retriggered[#retriggered + 1] = { b, s } end
+            end
+            local st = dstate({ server = "fakeclangd", entry = { compile_commands_dir = db, db_fresh = false } })
+            local obs = fake_obs(function(m) if m == "get" then return vim.deepcopy(st) end end)
+            daemon_index(obs)
+            obs:_fetch_lsp()
+            wait_phase("loaded")
+            local buf = vim.api.nvim_create_buf(true, false)
+            vim.api.nvim_buf_set_name(buf, root .. "/app/main.cpp")
+            local started = {}
+            lsp.managed_root_dir("fakeclangd", buf, function(dir) started[#started + 1] = dir end)
+            assert.is_true(vim.wait(2000, function() return lsp.buf_state(buf) == "withheld_db_stale" end, 10),
+                "state " .. lsp.buf_state(buf))
+            assert.equals(0, #started)
+            -- Its regeneration failed: still withheld, now naming the failure;
+            -- no safety-timeout fallback.
+            lsp._gate_timeout_ms = 30
+            st.projects[1].entries[1].db_error = "generation failed"
+            obs:_fetch_lsp()
+            assert.is_true(vim.wait(2000, function() return lsp.buf_state(buf) == "withheld_db_failed" end, 10),
+                "state " .. lsp.buf_state(buf))
+            vim.wait(100)
+            assert.equals("withheld_db_failed", lsp.buf_state(buf))
+            assert.equals(0, #started + #retriggered)
+            -- Fresh with no error: the buffer's clangd attach is re-run.
+            st.projects[1].entries[1].db_fresh = true
+            st.projects[1].entries[1].db_error = nil
+            obs:_fetch_lsp()
+            assert.is_true(vim.wait(2000, function() return #retriggered == 1 end, 10))
+            assert.same({ buf, "fakeclangd" }, retriggered[1])
+            assert.equals("ok", lsp.buf_state(buf))
+            lsp._retrigger_attach = saved_retrigger
+            lsp.register("fakeclangd", {})
+            vim.api.nvim_buf_delete(buf, { force = true })
+        end)
+
+        it("a running clangd keeps running across stale → failed → fresh; new buffers join it; status names the reason", function()
+            local clangd = require("loomworks.integrations.lsp.clangd")
+            lsp.register("fakeclangd", { withhold_reason = clangd.withhold_reason })
+            local db = vim.fs.normalize(vim.fn.tempname())
+            vim.fn.mkdir(db, "p")
+            vim.fn.writefile({ "[]" }, db .. "/compile_commands.json")
+            local st = dstate({ server = "fakeclangd", entry = { compile_commands_dir = db, db_fresh = true } })
+            local obs = fake_obs(function(m) if m == "get" then return vim.deepcopy(st) end end)
+            daemon_index(obs)
+            obs:_fetch_lsp()
+            wait_phase("loaded")
+            local buf = vim.api.nvim_create_buf(true, false)
+            vim.api.nvim_buf_set_name(buf, root .. "/app/main.cpp")
+            lsp.managed_root_dir("fakeclangd", buf, function() end)
+            assert.equals("ok", lsp.buf_state(buf))
+            local stopped, detached = 0, 0
+            local client = { id = 4545, name = "fakeclangd", root_dir = ws.root .. "/app",
+                attached_buffers = { [buf] = true } }
+            function client:stop() stopped = stopped + 1 end
+            function client:is_stopped() return stopped > 0 end
+            local orig_get, orig_mark, orig_detach, orig_retrigger =
+                vim.lsp.get_clients, lsp.mark_managed_stop, vim.lsp.buf_detach_client, lsp._retrigger_attach
+            local managed, retriggered = {}, {}
+            vim.lsp.get_clients = function(f)
+                if f and f.name == "fakeclangd" then return { client } end
+                return {}
+            end
+            lsp.mark_managed_stop = function(id) managed[#managed + 1] = id end
+            vim.lsp.buf_detach_client = function() detached = detached + 1 end
+            lsp._retrigger_attach = function(b, servers)
+                for s in pairs(servers) do retriggered[#retriggered + 1] = { b, s } end
+            end
+            local other = vim.api.nvim_create_buf(true, false)
+            vim.api.nvim_buf_set_name(other, root .. "/app/other.cpp")
+            local ok, err = pcall(function()
+                -- A reconfigure makes the database stale: kept, status says so.
+                st.projects[1].entries[1].db_fresh = false
+                obs:_fetch_lsp()
+                assert.is_true(vim.wait(2000, function() return lsp.buf_state(buf) == "withheld_db_stale" end, 10),
+                    "state " .. lsp.buf_state(buf))
+                -- A new buffer of the project attaches to the running client.
+                local started = {}
+                lsp.managed_root_dir("fakeclangd", other, function(dir) started[#started + 1] = dir end)
+                assert.same({ vim.fs.normalize(ws.root .. "/app") }, vim.tbl_map(vim.fs.normalize, started))
+                assert.equals("withheld_db_stale", lsp.buf_state(other))
+                -- Its regeneration fails: still running, status names it.
+                st.projects[1].entries[1].db_error = "generation failed"
+                obs:_fetch_lsp()
+                assert.is_true(vim.wait(2000, function() return lsp.buf_state(buf) == "withheld_db_failed" end, 10),
+                    "state " .. lsp.buf_state(buf))
+                -- Fresh again: status ok, the client neither stopped nor re-attached.
+                st.projects[1].entries[1].db_fresh = true
+                st.projects[1].entries[1].db_error = nil
+                obs:_fetch_lsp()
+                assert.is_true(vim.wait(2000, function() return lsp.buf_state(buf) == "ok" end, 10),
+                    "state " .. lsp.buf_state(buf))
+                vim.wait(50)
+                assert.equals(0, stopped)
+                assert.equals(0, detached)
+                assert.same({}, managed)
+                assert.same({}, retriggered)
+            end)
+            vim.lsp.get_clients, lsp.mark_managed_stop, vim.lsp.buf_detach_client, lsp._retrigger_attach =
+                orig_get, orig_mark, orig_detach, orig_retrigger
+            lsp.register("fakeclangd", {})
+            vim.api.nvim_buf_delete(other, { force = true })
+            vim.api.nvim_buf_delete(buf, { force = true })
+            assert(ok, err)
+        end)
+
         it("waiting for the daemon holds with no timeout and never resolves in-process", function()
             local obs = fake_obs()
             obs.state = "connecting"

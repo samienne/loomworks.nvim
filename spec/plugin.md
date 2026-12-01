@@ -123,7 +123,7 @@ Each `integrations/lsp/<server>.lua` returns a table with these fields
 | `root_dir_factory(fallback) → fn` | Builds a `root_dir` function — same pattern |
 | `get_resolved_cmd(root_dir) → string[]\|nil` | Last-resolved cmd args (status display) |
 | `status_extras(entry) → table` | Per-server fields merged into `extra` on the status page |
-| `withhold_reason(entry) → string\|nil` | Whether this entry can back a running server (§9.8). Returns `nil` when the server may start for buffers routed to the entry, or a reason string when it must be **withheld** — `"unconfigured"` (the entry's `db_state` is `"unconfigured"`) or `"no_db"` (the unit is configured here but the server's required database is absent). An integration without the hook never withholds; its server starts as before |
+| `withhold_reason(entry) → string\|nil, boolean\|nil` | Whether this entry can back a running server (§9.8). Returns `nil` when the server may start for buffers routed to the entry, or a reason string when it must be **withheld** — `"unconfigured"` (the entry's `db_state` is `"unconfigured"`), `"no_db"` (the unit is configured here but the server's required database is absent), `"db_stale"` (the entry reports `db_fresh = false`: the database is not yet regenerated from the last configure) or `"db_failed"` (the entry reports `db_error`: its last regeneration failed). A second return value `true` marks the reason **start-only** (§9.8): it holds only a server not yet running for the entry — a running client keeps running and new buffers routed to the entry attach to it (clangd: `"db_stale"`, `"db_failed"`). An integration without the hook never withholds; its server starts as before |
 | `on_active_set_changed()` | Called on profile/active-set change |
 | `on_unexpected_exit(info) → decision` | Restart policy for an unexpected client death (see §9.6). `info` carries `{ server, root_dir, exit_code, signal, attempt, args }`. `decision` is `{ restart: boolean, args?: string[], reason?: string }` |
 | `reset(root_dir)` | Clear any adaptive state for a root (UI Reset action) |
@@ -249,10 +249,10 @@ The hold spans the workspace's initialization **and** the generation of the acti
 
 Inside a workspace, a language server that needs a compilation database is **not started at all** for a buffer under the workspace root whose entry cannot supply one — rather than started without a database (where it would guess flags, or discover a stale database on its own) and producing misleading diagnostics. Outside any workspace nothing changes: such buffers get the user's stock server as before.
 
-**Decision.** For each buffer under the workspace root, for a server whose integration implements `withhold_reason` (§9.3), the dispatch layer picks the buffer's entry and asks `withhold_reason(entry)`. `nil` → the server starts for that entry (via `on_dir` with the entry's `root_dir`, §9.7). A reason → the buffer joins the **withheld set** for that server; `on_dir` is not invoked and no client is created. Core never decides on its own which servers need a database — an integration without `withhold_reason` is never withheld and keeps its own routing. The entry is picked as follows:
+**Decision.** For each buffer under the workspace root, for a server whose integration implements `withhold_reason` (§9.3), the dispatch layer picks the buffer's entry and asks `withhold_reason(entry)`. `nil` → the server starts for that entry (via `on_dir` with the entry's `root_dir`, §9.7). A reason → the buffer joins the **withheld set** for that server; `on_dir` is not invoked and no client is created — except for a **start-only** reason (§9.3) when a client of that server is already running for the entry's `root_dir` (not stopped): the buffer then attaches to that client (`on_dir` with the entry's `root_dir`, the config's client reuse) and its status is still the reason's `withheld_<reason>`. Core never decides on its own which servers need a database — an integration without `withhold_reason` is never withheld and keeps its own routing. The entry is picked as follows:
 
 - **Project buffer** — the entry its project's module emits for the server (§9.1). A project whose module emits no entry for the server has "no opinion": the buffer takes the fallback path, unchanged.
-- **Buffer under the root outside every project** — the **workspace entry**: the first *usable* entry (one for which `withhold_reason` returns `nil`) among the entries the workspace's projects emit for the server, projects taken in ascending key order. The buffer joins that project's client and uses its database (clangd then infers flags for the file from the nearest database entries). If projects emit entries for the server but none is usable, the buffer is withheld — `"unconfigured"` when any of those entries reports it, `"no_db"` otherwise — so a server started from the fallback cannot discover a stale database under the root on its own (e.g. `<root>/build/compile_commands.json`). If no project emits an entry for the server, the fallback path is taken, unchanged.
+- **Buffer under the root outside every project** — the **workspace entry**: the first *usable* entry (one for which `withhold_reason` returns `nil`, or a start-only reason with a running client as above) among the entries the workspace's projects emit for the server, projects taken in ascending key order. The buffer joins that project's client and uses its database (clangd then infers flags for the file from the nearest database entries). If projects emit entries for the server but none is usable, the buffer is withheld — `"unconfigured"` when any of those entries reports it, otherwise the reason of the first of them in key order (`"no_db"`, `"db_stale"`, `"db_failed"`) — so a server started from the fallback cannot discover a stale database under the root on its own (e.g. `<root>/build/compile_commands.json`). If no project emits an entry for the server, the fallback path is taken, unchanged.
 
 Buffers outside the loaded workspace's root are never withheld; they take the fallback path (the user's stock server). With no workspace loaded, only buffers under the root of a workspace being loaded wait (`held`, §9.7); every other buffer — including one inside a workspace on disk that is not loaded — takes the fallback, once the §9.7 hold of a buffer inside another workspace ends.
 
@@ -262,9 +262,10 @@ Buffers outside the loaded workspace's root are never withheld; they take the fa
 - a configure completing for a unit (its state changes to configured here) and the owned-database completion signal ([loomworks core §8.4](https://github.com/samienne/loomworks/blob/main/spec/core/module-interface.md) `refresh_lsp_database`'s `done`);
 - any change that makes a unit no longer configured here — deletion, reset ([loomworks core §4.6](https://github.com/samienne/loomworks/blob/main/spec/core/state-lifecycle.md), [loomworks core §16.30](https://github.com/samienne/loomworks/blob/main/spec/core/headless.md)), out-of-band build-directory removal self-healed on remerge ([loomworks core §4.6](https://github.com/samienne/loomworks/blob/main/spec/core/state-lifecycle.md)), a failed configure;
 - a workspace swap or a successful initialization following a failure (`workspace_changed`);
+- an entry's database freshness changing (`db_fresh` / `db_error` of the daemon's LSP configuration, §19.16 "LSP configuration"): a database turning stale after a configure, its regeneration failing, or it turning fresh again;
 - the workspace being shut down with no successor (`workspace_closed` — cwd swap teardown, reload): nothing is loaded, failed or pending any more, so held and withheld buffers under the old root take the fallback (stock server, status `none`); none stays withheld.
 
-When a withheld buffer's entry becomes usable, the server is started for it exactly as a released buffer would be (its `on_dir` is invoked, or — when the earlier attach attempt has already completed without a client — the server's attach is re-run for that buffer), with no reopening by the user. The re-run attaches **only that server** (Neovim's own enable attach, for that one config: filetype check, `root_dir`, start with the config's client reuse) — it never re-resolves other servers enabled for the buffer. It requires the server to be enabled through `vim.lsp.config` + `vim.lsp.enable` (Neovim 0.11+; the §9.4 default path, or the user's own config built on it); a server started any other way gets its client on the buffer's next attach. When a running client's entry becomes withheld — typically a switch to a profile whose unit for that project is not configured here — the client is stopped through the managed-stop path (§9.6, so it is neither suppressed nor counted against the restart throttle) and its buffers join the withheld set. A changed-but-still-usable entry (different database directory or binary) is handled by the integration's own `on_active_set_changed` restart, unchanged.
+When a withheld buffer's entry becomes usable, the server is started for it exactly as a released buffer would be (its `on_dir` is invoked, or — when the earlier attach attempt has already completed without a client — the server's attach is re-run for that buffer), with no reopening by the user. The re-run attaches **only that server** (Neovim's own enable attach, for that one config: filetype check, `root_dir`, start with the config's client reuse) — it never re-resolves other servers enabled for the buffer. It requires the server to be enabled through `vim.lsp.config` + `vim.lsp.enable` (Neovim 0.11+; the §9.4 default path, or the user's own config built on it); a server started any other way gets its client on the buffer's next attach. When a running client's entry becomes withheld — typically a switch to a profile whose unit for that project is not configured here — the client is stopped through the managed-stop path (§9.6, so it is neither suppressed nor counted against the restart throttle) and its buffers join the withheld set. A client whose entry turns withheld for a **start-only** reason is not stopped: it keeps running, its buffers stay attached with status `withheld_<reason>`, and when the entry becomes usable again their status returns to `ok` — the client is not restarted for that; only the integration's own `on_active_set_changed` rule may restart it (for clangd: its `--compile-commands-dir` differs from, or lacks, the entry's, clangd spec §3.1). A changed-but-still-usable entry (different database directory or binary) is handled by the integration's own `on_active_set_changed` restart, unchanged.
 
 **Per-buffer LSP status.** The dispatch layer records, per buffer, a generic status that UI consumers read (UI §3–§4):
 
@@ -275,6 +276,8 @@ When a withheld buffer's entry becomes usable, the server is started for it exac
 | `ok` | A server was started (or is running) for the buffer with its entry |
 | `withheld_unconfigured` | Withheld: the entry reports `db_state = "unconfigured"` (no active profile, or the active unit is not configured here) |
 | `withheld_no_db` | Withheld: the unit is configured here but the server's database is absent (e.g. not yet generatable) |
+| `withheld_db_stale` | The entry reports `db_fresh = false` — the database is not yet regenerated from the unit's last configure (regeneration pending or running, or not yet possible). Start-only: also the status of a buffer attached to a client that keeps running |
+| `withheld_db_failed` | The entry reports `db_error` — the last regeneration of its database failed. Start-only, like `withheld_db_stale` |
 | `withheld_error` | Withheld: the workspace failed to initialize (§9.7) |
 
 When a buffer is routed to more than one managed server, the most severe status wins (`withheld_*` > `held` > `ok` > `none`). The status is exposed through the public API (`loomworks.lsp_buf_state(bufnr)`, and the `lsp` field of `buf_status()`).
@@ -974,12 +977,18 @@ an entry's server binary resolves as the editor would run it.
   startup scan, not after a task, not on a watched path — whether or not the
   state is in use. A database the daemon (re)writes reaches the editor as a
   raised `db_rev` on its entry ([API.md](protocol/API.md) §13), on which the editor runs the
-  owned-database completion handling of §9.8 for that entry.
+  owned-database completion handling of §9.8 for that entry. An entry's
+  optional `db_fresh` and `db_error` (API.md §13) are passed to the
+  integration's `withhold_reason` as they are: an integration may withhold
+  while the database is not current (clangd: its spec §3.1, `"db_stale"` /
+  `"db_failed"`, start-only — a running clangd keeps running, §9.8); an absent `db_fresh` (an older daemon, or a module that
+  cannot tell) counts as current.
 - **Re-evaluation.** When a read gives entries or options that differ from
   the ones in use, or the state starts or stops being in use, the editor
   re-evaluates as for an active-set change (§9.8 "Re-evaluation"): a
   withheld or held buffer whose entry became usable is started, a client
-  whose entry became withheld is stopped through the managed-stop path, and
+  whose entry became withheld is stopped through the managed-stop path
+  (one withheld for a start-only reason keeps running, §9.8), and
   a changed but still usable entry restarts through its integration.
   Changed options are applied as an option change (clangd: its spec §12.2).
 - **Options.** A per-server option the editor sets (the status page's LSP
@@ -2775,7 +2784,8 @@ this component renders, or `nil` when there is no active configuration set or
 the buffer is in no project. Fields: `profile_key`, `set_name`, `tool_key`,
 `project`, `configuration`, `status`, `profile_state`, `diagnostic_severity`,
 and **`lsp`** — the buffer's per-buffer LSP status from core §9.8 (`none`,
-`held`, `ok`, `withheld_unconfigured`, `withheld_no_db`, `withheld_error`).
+`held`, `ok`, `withheld_unconfigured`, `withheld_no_db`, `withheld_db_stale`,
+`withheld_db_failed`, `withheld_error`, `withheld_daemon`).
 Because `buf_status` is `nil` without an active profile, the same value is also
 available unconditionally from **`loomworks.lsp_buf_state(bufnr)`**, which
 returns `none` for buffers loomworks has no LSP opinion about. The status page
@@ -2795,6 +2805,8 @@ that gap:
 |------------------------|---------|
 | `withheld_unconfigured` | `(unconfigured)` in `DiagnosticError` |
 | `withheld_no_db` | `(no db)` in `DiagnosticError` |
+| `withheld_db_stale` | `(db stale)` in `DiagnosticError` — also while a running client stays attached (start-only, core §9.8) |
+| `withheld_db_failed` | `(db failed)` in `DiagnosticError` — likewise |
 | `withheld_error` | `(ws error)` in `DiagnosticError` |
 | anything else (`none`, `held`, `ok`) | empty string |
 

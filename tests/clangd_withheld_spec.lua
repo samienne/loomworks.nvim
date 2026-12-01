@@ -200,6 +200,47 @@ describe("clangd withhold_reason / db_state", function()
         assert.is_nil(clangd.withhold_reason({ db_state = "ready", compile_commands_dir = DB }))
         assert.is_nil(clangd.status_extras({ db_state = "ready", compile_commands_dir = DB }).withheld)
     end)
+
+    it("withholds a database not regenerated from the last configure (db_fresh = false)", function()
+        local e = { db_state = "ready", compile_commands_dir = DB, db_fresh = false }
+        local reason, start_only = clangd.withhold_reason(e)
+        assert.equals("db_stale", reason)
+        -- Start-only (plugin.md §9.3): a running clangd keeps running.
+        assert.is_true(start_only)
+        local extras = clangd.status_extras(e)
+        assert.equals("db_stale", extras.withheld)
+        assert.equals("clangd: compile_commands regenerating", extras.withheld_label)
+        -- Stale wins over a missing database: it says why there is none yet.
+        assert.equals("db_stale", clangd.withhold_reason({ db_state = "ready", db_fresh = false }))
+    end)
+
+    it("withholds a database whose regeneration failed (db_error), naming its first line", function()
+        local e = { db_state = "ready", compile_commands_dir = DB, db_fresh = false,
+            db_error = "cmake file-api reply missing\nsecond line" }
+        local reason, start_only = clangd.withhold_reason(e)
+        assert.equals("db_failed", reason)
+        assert.is_true(start_only)
+        local extras = clangd.status_extras(e)
+        assert.equals("db_failed", extras.withheld)
+        assert.equals("clangd: compile_commands generation failed: cmake file-api reply missing",
+            extras.withheld_label)
+        -- db_error alone withholds too.
+        assert.equals("db_failed", clangd.withhold_reason({ db_state = "ready", compile_commands_dir = DB,
+            db_error = "boom" }))
+        -- An unconfigured entry stays unconfigured, and is not start-only.
+        local r2, so2 = clangd.withhold_reason({ db_state = "unconfigured", db_fresh = false,
+            db_error = "boom" })
+        assert.equals("unconfigured", r2)
+        assert.is_nil(so2)
+        local r3, so3 = clangd.withhold_reason({ db_state = "ready" })
+        assert.equals("no_db", r3)
+        assert.is_nil(so3)
+    end)
+
+    it("an absent db_fresh (older daemon) or db_fresh = true with no error starts", function()
+        assert.is_nil(clangd.withhold_reason({ db_state = "ready", compile_commands_dir = DB, db_fresh = true }))
+        assert.is_nil(clangd.withhold_reason({ db_state = "ready", compile_commands_dir = DB, db_error = "" }))
+    end)
 end)
 
 -- ---------------------------------------------------------------------------
@@ -247,6 +288,10 @@ describe("lualine loomworks_lsp component", function()
         assert.equals("(unconfigured)", c:update_status())
         with_state("withheld_no_db")
         assert.equals("(no db)", c:update_status())
+        with_state("withheld_db_stale")
+        assert.equals("(db stale)", c:update_status())
+        with_state("withheld_db_failed")
+        assert.equals("(db failed)", c:update_status())
         with_state("withheld_error")
         assert.equals("(ws error)", c:update_status())
         with_state("withheld_daemon")

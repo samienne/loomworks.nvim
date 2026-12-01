@@ -2,8 +2,8 @@
 ---
 --- Inside a workspace, loomworks starts no clangd at all for a buffer whose
 --- compilation database it cannot supply (spec §9.8): the active configuration
---- is not configured on this machine, no database exists yet, or the workspace
---- failed to load. lualine's built-in `lsp_status` lists attached clients only,
+--- is not configured on this machine, no database exists yet, the database is
+--- stale or failed to regenerate, or the workspace failed to load. lualine's built-in `lsp_status` lists attached clients only,
 --- so a withheld server just looks like "no server". Place this component next
 --- to it:
 ---
@@ -13,6 +13,9 @@
 --- through lualine's component `color` option; spec/plugin.md UI §4):
 ---   withheld_unconfigured → "(unconfigured)"
 ---   withheld_no_db        → "(no db)"
+---   withheld_db_stale     → "(db stale)" (compile_commands regenerating; a
+---                           running clangd stays attached meanwhile)
+---   withheld_db_failed    → "(db failed)" (compile_commands generation failed)
 ---   withheld_error        → "(ws error)"
 ---   withheld_daemon       → "(no lsp config)" (daemon mode: no LSP
 ---                           configuration from the workspace daemon)
@@ -28,6 +31,8 @@ local M = require("lualine.component"):extend()
 local TEXT = {
     withheld_unconfigured = "(unconfigured)",
     withheld_no_db        = "(no db)",
+    withheld_db_stale     = "(db stale)",
+    withheld_db_failed    = "(db failed)",
     withheld_error        = "(ws error)",
     withheld_daemon       = "(no lsp config)",
 }
