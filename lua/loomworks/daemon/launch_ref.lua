@@ -32,7 +32,7 @@ LaunchRef.__index = LaunchRef
 --- row (by the record's project id), when the view lists it.
 --- The profile's unit row of the target's project (its `artifact_block`
 --- and `unit_id`) is joined by the project's key: the view's unit rows carry
---- no project id (BACKLOG "Clean and deletion leftovers").
+--- no project id (samienne/loomworks.nvim#394, join by unit id).
 --- @param profile table a `profiles[]` row (`id`, `key`, `units`)
 --- @param record table a `Launch/1.targets` record
 --- @param project table|nil the project's `projects[]` row
